@@ -1,0 +1,133 @@
+name: Windows package (Gufo + Gemma 4)
+
+# Builds a portable Windows runtime of Gufo with the community Gemma 4 extension compiled in,
+# for testing on Strix Halo (gfx1151). It calls Gufo's own reusable Windows workflow in its
+# development mode (no release-tag): a release-tag build sets GUFO_EXTENSIONS_FROM_LOCK=ON, which
+# keeps only extensions.lock entries and would drop gemma4. Development mode builds the calling
+# repository, so this runs from a fork of gufo-org/gufo pinned to the commit the extension targets.
+#
+# Pins: Gufo v0.41.0 (06aea4c2), gemma4-gufo-extension v0.3.0 (5a6a986e).
+# One source change on this branch, Windows only: RAM-cache segments target 1 GiB instead of
+# 128 MiB (src/runtime/hip/component_cache_resources.cpp), carried from akamotaco/gufo_win, where
+# 128 MiB segments made Gemma 4 prompts past ~24K tokens fail their cache copies.
+# Output: a release in this repository with the ZIP and its SHA-256, plus the same as an artifact.
+
+on:
+  push:
+    branches: [ sessionscribe/gemma4-windows ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GUFO_VERSION: 0.41.0
+  GUFO_COMMIT: 06aea4c2a05a199eb053e10a14ec6ee4b858673f
+  EXTENSION_REPO: franzmoca/gemma4-gufo-extension
+  EXTENSION_VERSION: 0.3.0
+  EXTENSION_COMMIT: 5a6a986e480a8bc79c46a46a7f641b2c66d7fc4f
+
+jobs:
+  build:
+    # Gufo's workflow: TheRock SDK, MSVC, vcpkg, the build, check_bundle.py and an extracted-bundle
+    # diagnosis; uploads the runtime as artifact windows-gufo-<attempt>.
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      extension-repo: franzmoca/gemma4-gufo-extension
+      extension-ref: 5a6a986e480a8bc79c46a46a7f641b2c66d7fc4f
+      part: all
+
+  package:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the test tool
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/sessionscribe
+
+      - name: Download the runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-gufo-${{ github.run_attempt }}
+          path: runtime
+
+      - name: Check that Gemma 4 is compiled in
+        working-directory: runtime
+        run: |
+          $version = (& ./gufo.exe --version 2>&1 | Out-String)
+          if ($LASTEXITCODE -ne 0) { throw 'gufo.exe does not start' }
+          Write-Host $version
+          if (-not $version.Contains($env:GUFO_VERSION)) { Write-Warning "gufo.exe --version does not mention $env:GUFO_VERSION" }
+          $text = (& ./gufo.exe diagnose --section extensions 2>&1 | Out-String)
+          $json = (& ./gufo.exe diagnose --section extensions --json 2>&1 | Out-String)
+          Write-Host $text
+          if (-not (($text + $json) -match 'gemma4')) { throw 'the gemma4 extension is not compiled into this build' }
+          $help = (& ./gufo.exe serve llm --help 2>&1 | Out-String)
+          foreach ($flag in '--mtp-model', '--think', '--speculative') {
+            if (-not $help.Contains($flag)) { throw "gufo serve llm has no $flag option" }
+          }
+
+      - name: Add the test tool and build information
+        run: |
+          Copy-Item tools/sessionscribe/gufo_test.py, tools/sessionscribe/Test-Gufo.cmd, tools/sessionscribe/README-TEST.txt, tools/sessionscribe/tdr_delay.bat, tools/sessionscribe/tdr_delay.ps1 runtime/
+          New-Item -ItemType Directory -Force runtime/docs | Out-Null
+          Copy-Item tools/sessionscribe/docs/WINDOWS-TDR.md runtime/docs/
+          @(
+            "Gufo $env:GUFO_VERSION ($env:GUFO_COMMIT)"
+            "Gemma 4 extension $env:EXTENSION_VERSION ($env:EXTENSION_REPO@$env:EXTENSION_COMMIT)"
+            "Built by $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            "Change from upstream (Windows only): 1 GiB RAM-cache segments, from akamotaco/gufo_win, for prompts past ~24K tokens."
+            "tdr_delay.bat/.ps1 and docs/WINDOWS-TDR.md: from akamotaco/gufo_win (MIT)."
+            "Built on GitHub's windows-latest runner; not tested on a GPU by the build."
+          ) | Set-Content -Encoding utf8 runtime/BUILD-INFO.txt
+
+      - name: Zip and checksum
+        id: zip
+        run: |
+          $name = "gufo-$env:GUFO_VERSION-gemma4-$env:EXTENSION_VERSION-windows-x86_64-r$env:GITHUB_RUN_NUMBER"
+          Compress-Archive -Path runtime/* -DestinationPath "$name.zip"
+          $hash = (Get-FileHash "$name.zip" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name.zip" | Set-Content -Encoding ascii -NoNewline "$name.zip.sha256"
+          "name=$name" >> $env:GITHUB_OUTPUT
+          "sha256=$hash" >> $env:GITHUB_OUTPUT
+          # Re-check the ZIP itself, extracted fresh.
+          Expand-Archive "$name.zip" -DestinationPath fresh
+          $text = (& ./fresh/gufo.exe diagnose --section extensions 2>&1 | Out-String)
+          if (-not ($text -match 'gemma4')) { throw 'the extracted ZIP does not list gemma4' }
+
+      - name: Keep as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.zip.outputs.name }}
+          path: |
+            ${{ steps.zip.outputs.name }}.zip
+            ${{ steps.zip.outputs.name }}.zip.sha256
+          retention-days: 90
+
+      - name: Publish a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ steps.zip.outputs.name }}
+          SHA256: ${{ steps.zip.outputs.sha256 }}
+        run: |
+          $tag = "ss-$env:NAME"
+          $notes = @"
+          Portable Windows runtime: Gufo $env:GUFO_VERSION with the Gemma 4 extension $env:EXTENSION_VERSION compiled in, for AMD Strix Halo (gfx1151).
+
+          Unofficial and untested on a GPU: built by GitHub Actions from gufo-org/gufo $env:GUFO_COMMIT and $env:EXTENSION_REPO $env:EXTENSION_COMMIT, both MIT-licensed. One Windows-only change from upstream: 1 GiB RAM-cache segments (from akamotaco/gufo_win) for prompts past ~24K tokens.
+
+          SHA-256: $env:SHA256
+
+          To test: unzip, then double-click Test-Gufo.cmd (see README-TEST.txt).
+          "@
+          gh release create $tag "$env:NAME.zip" "$env:NAME.zip.sha256" --repo $env:GITHUB_REPOSITORY `
+            --target $env:GITHUB_SHA --title "Gufo $env:GUFO_VERSION + Gemma 4 $env:EXTENSION_VERSION (Windows, run $env:GITHUB_RUN_NUMBER)" `
+            --notes $notes --prerelease
