@@ -462,6 +462,31 @@ jobs:
           path: external-extension
           persist-credentials: false
 
+      # SessionScribe test build: FindOpenMP gives clang-cl `-Xclang -fopenmp`,
+      # which GufoExtensionDiscovery rejects in an external extension. The
+      # Gemma 4 extension links OpenMP only into its CPU reference library
+      # (used by its GPU tests), so pass the same flag as /clang:-fopenmp and
+      # link libomp directly on Windows. Fails if the expected line is absent.
+      - name: Adapt the Gemma 4 extension's OpenMP flags for clang-cl
+        if: ${{ inputs.extension-repo == 'franzmoca/gemma4-gufo-extension' }}
+        shell: pwsh
+        run: |
+          $file = 'external-extension/extension.cmake'
+          $old = '  target_link_libraries(gufo_gemma4_reference PRIVATE OpenMP::OpenMP_CXX)'
+          $text = Get-Content -Raw -LiteralPath $file
+          if (-not $text.Contains($old)) { throw "expected OpenMP line not found in $file" }
+          $new = @(
+            '  if(WIN32)',
+            '    target_compile_options(gufo_gemma4_reference PRIVATE /clang:-fopenmp)',
+            '    target_include_directories(gufo_gemma4_reference SYSTEM PRIVATE ${OpenMP_CXX_INCLUDE_DIR})',
+            '    target_link_libraries(gufo_gemma4_reference PRIVATE ${OpenMP_libomp_LIBRARY})',
+            '  else()',
+            '    target_link_libraries(gufo_gemma4_reference PRIVATE OpenMP::OpenMP_CXX)',
+            '  endif()'
+          ) -join "`n"
+          Set-Content -LiteralPath $file -Value $text.Replace($old, $new) -NoNewline
+          Select-String -LiteralPath $file -Pattern 'clang:-fopenmp'
+
       # Building the Loom runtime from hrx-system takes most of the build step,
       # and HRX's configure downloads pinned sources, one of them from a host
       # without a mirror. A cached library takes the loom-text-embed
