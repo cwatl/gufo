@@ -84,7 +84,9 @@ jobs:
             "Gufo $env:GUFO_VERSION ($env:GUFO_COMMIT)"
             "Gemma 4 extension $env:EXTENSION_VERSION ($env:EXTENSION_REPO@$env:EXTENSION_COMMIT)"
             "Built by $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
-            "Change from upstream (Windows only): 1 GiB RAM-cache segments, from akamotaco/gufo_win, for prompts past ~24K tokens."
+            "Changes from upstream (Windows only): 1 GiB RAM-cache segments, from akamotaco/gufo_win, for prompts past ~24K tokens;"
+            "and the extension's CPU reference library (used only by its GPU tests) gets OpenMP as /clang:-fopenmp, which Gufo's"
+            "extension checks accept (hence 'with uncommitted changes' in gufo --version). 'development' is the build mode."
             "tdr_delay.bat/.ps1 and docs/WINDOWS-TDR.md: from akamotaco/gufo_win (MIT)."
             "Built on GitHub's windows-latest runner; not tested on a GPU by the build."
           ) | Set-Content -Encoding utf8 runtime/BUILD-INFO.txt
@@ -122,7 +124,7 @@ jobs:
           $notes = @"
           Portable Windows runtime: Gufo $env:GUFO_VERSION with the Gemma 4 extension $env:EXTENSION_VERSION compiled in, for AMD Strix Halo (gfx1151).
 
-          Unofficial and untested on a GPU: built by GitHub Actions from gufo-org/gufo $env:GUFO_COMMIT and $env:EXTENSION_REPO $env:EXTENSION_COMMIT, both MIT-licensed. One Windows-only change from upstream: 1 GiB RAM-cache segments (from akamotaco/gufo_win) for prompts past ~24K tokens.
+          Unofficial and untested on a GPU: built by GitHub Actions from gufo-org/gufo $env:GUFO_COMMIT and $env:EXTENSION_REPO $env:EXTENSION_COMMIT, both MIT-licensed. Two Windows-only changes from upstream: 1 GiB RAM-cache segments (from akamotaco/gufo_win) for prompts past ~24K tokens, and OpenMP given as /clang:-fopenmp to the extension's CPU reference library (used only by its tests), because Gufo's extension checks reject the -Xclang form.
 
           SHA-256: $env:SHA256
 
