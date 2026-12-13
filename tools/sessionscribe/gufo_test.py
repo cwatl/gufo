@@ -230,8 +230,9 @@ def run_requests(label, base, model, long_tokens, results):
 
 
 def start_gufo(exe, model, mtp, port, context, log_path):
-    args = [str(exe), "serve", "--host", "127.0.0.1", "--port", str(port), "--log-level", "warn",
-            "--served-model-name", SERVED, "llm", "--model", str(model), "--context", str(context), "--think", "off"]
+    # The modality first: Gufo 0.41.0 rejects --served-model-name before it ("unexpected argument 'llm'").
+    args = [str(exe), "serve", "llm", "--host", "127.0.0.1", "--port", str(port), "--log-level", "warn",
+            "--served-model-name", SERVED, "--model", str(model), "--context", str(context), "--think", "off"]
     if mtp:
         args += ["--speculative", "mtp", "--mtp-model", str(mtp)]
     flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | getattr(subprocess, "NORMAL_PRIORITY_CLASS", 0)
