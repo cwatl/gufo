@@ -21,6 +21,14 @@ on:
         required: false
         default: 'main'
         type: string
+      # SessionScribe test builds: a patch in this repository applied to the
+      # external extension after checkout; its GPU attention test is built
+      # and shipped in the bundle.
+      extension-patch:
+        description: Path in this repository of a patch for the external extension
+        required: false
+        default: ''
+        type: string
       # Windows validation splits the build into two parallel jobs: the GPU
       # validation bundle, which the model checks wait for, and the CPU and
       # application checks.
@@ -462,6 +470,17 @@ jobs:
           path: external-extension
           persist-credentials: false
 
+      - name: Apply the SessionScribe patch to the external extension
+        if: ${{ inputs.extension-patch != '' }}
+        shell: pwsh
+        run: |
+          $patch = Join-Path $env:GITHUB_WORKSPACE '${{ inputs.extension-patch }}'
+          git -C external-extension apply --check $patch
+          if ($LASTEXITCODE -ne 0) { throw "the patch does not apply: $patch" }
+          git -C external-extension apply $patch
+          if ($LASTEXITCODE -ne 0) { throw "the patch failed: $patch" }
+          git -C external-extension diff --stat
+
       # SessionScribe test build: FindOpenMP gives clang-cl `-Xclang -fopenmp`,
       # which GufoExtensionDiscovery rejects in an external extension. The
       # Gemma 4 extension links OpenMP only into its CPU reference library
@@ -561,6 +580,9 @@ jobs:
           # job runs no check-pr to build it.
           if (Test-Path build/windows-release/gufo-video-libraries.txt) {
             $targets += 'embedding_gemma2_video_processor_test'
+          }
+          if ('${{ inputs.extension-patch }}' -ne '') {
+            $targets += 'gemma4_attention_ops_test'   # the patched kernels' GPU test, shipped in the bundle
           }
           cmake --build --preset windows-release --parallel $env:NUMBER_OF_PROCESSORS --target @targets
           if ($LASTEXITCODE -ne 0) { throw 'build failed' }
@@ -670,6 +692,7 @@ jobs:
             Where-Object { $_.Name -like 'Microsoft.VC*.CRT' }
           foreach ($dir in $redist) { Copy-Item "$($dir.FullName)\*.dll" $dist -Force }
           $tests = @('gpu_queues_test', 'bandwidth_test', 'allocation_benchmark_test')
+          if ('${{ inputs.extension-patch }}' -ne '') { $tests += 'gemma4_attention_ops_test' }
           if (Test-Path "$dist/npu") {
             $tests += 'npu_device_test', 'npu_bfp_device_test', 'npu_qwen3dec_device_test'
           }

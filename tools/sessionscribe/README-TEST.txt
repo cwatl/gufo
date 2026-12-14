@@ -30,3 +30,12 @@ loaded, then from a Command Prompt in this folder run:
     Test-Gufo.cmd --lmstudio
 
 Other options: --model "path\to\model.gguf"   --context 65536   --long-tokens 30000   --no-mtp
+
+Gemma 4 12B (since run 3)
+This build carries a patch to the Gemma 4 extension so Gemma 4 12B can run: its global layers put
+16 query heads on one key/value head, and the decode attention kernel expected 8. The 26B and 31B
+launch exactly as before.
+- Test-Attention.cmd: the extension's GPU attention test, every kernel shape (26B, 31B and 12B)
+  against an FP64 calculation. Synthetic numbers; a minute or two. Send back attention-test-*.txt.
+- Check-Gemma12B.cmd: loads a Gemma 4 12B GGUF found in LM Studio's models folder (or beside it),
+  reads a ~10,000-token synthetic prompt and writes replies. Send back gemma12b-check-*.txt.
