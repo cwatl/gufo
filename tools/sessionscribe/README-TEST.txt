@@ -43,3 +43,16 @@ launch exactly as before.
   without and with the 12B MTP drafter (downloaded from unsloth/gemma-4-12b-it-GGUF into
   %LOCALAPPDATA%\GufoTest if none is on the computer). A few minutes per model file.
   Send back gemma12b-check-*.txt, and any gemma12b-template-diff-*.txt.
+
+Numerical fidelity (since run 4)
+- Check-Fidelity.cmd: unattended, roughly an hour with both 12B files. Writes fidelity-*.txt and .json.
+  A. The extension's kernel tests against FP64 calculations.
+  B. Per 12B file, with the MTP drafter: gemma4_target_test (GPU vs the extension's scalar CPU
+     implementation of the same model: decode, verification and prefill logits, a 1,542-token
+     conversation, session state, greedy MTP bit-equality) and gemma4_artifact_test (tokenizer
+     against llama.cpp's token ids, drafter binding). Limits are the extension's own.
+  C. Independent reference: llama.cpp 1.1.1 (the release Gufo pins as its reference) on the CPU,
+     teacher-forced on the same file and tokens as Gufo, at about 2K, 8K, 16K and 30K tokens of
+     SessionScribe's fictional sample transcripts plus a 256-token reply. Compares full-vocabulary
+     logits through Gufo's prompt-reading path and its 16-row path.
+  Options: --lengths 2000,8000 (shorter run), --only q4_0, --skip A,B.

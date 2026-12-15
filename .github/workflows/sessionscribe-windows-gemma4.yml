@@ -29,7 +29,8 @@ env:
   GUFO_COMMIT: 06aea4c2a05a199eb053e10a14ec6ee4b858673f
   EXTENSION_REPO: franzmoca/gemma4-gufo-extension
   EXTENSION_VERSION: 0.3.0+12b
-  EXTENSION_PATCH: tools/sessionscribe/patches/gemma4-12b-split-attention.patch
+  EXTENSION_PATCH: tools/sessionscribe/patches/gemma4-12b-split-attention.patch tools/sessionscribe/patches/gemma4-12b-tests.patch
+  LLAMA_CPP_COMMIT: 1579b02545274244eb159d204218d8dfab37baf0
   EXTENSION_COMMIT: 5a6a986e480a8bc79c46a46a7f641b2c66d7fc4f
 
 jobs:
@@ -40,11 +41,84 @@ jobs:
     with:
       extension-repo: franzmoca/gemma4-gufo-extension
       extension-ref: 5a6a986e480a8bc79c46a46a7f641b2c66d7fc4f
-      extension-patch: tools/sessionscribe/patches/gemma4-12b-split-attention.patch
+      extension-patch: tools/sessionscribe/patches/gemma4-12b-split-attention.patch tools/sessionscribe/patches/gemma4-12b-tests.patch
       part: all
 
+  llama-reference:
+    # llama.cpp 1.1.1 (the release Gufo's flake pins as its reference, .devops/nix/llama-cpp-reference.nix)
+    # built for the CPU, plus the extension's llama_logits tool: an independent implementation on
+    # different hardware for the 12B fidelity check (fidelity_check.py, stage C).
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out the patches
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/sessionscribe/patches
+      - name: Check out the extension
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.EXTENSION_REPO }}
+          ref: ${{ env.EXTENSION_COMMIT }}
+          path: ext
+          persist-credentials: false
+      - name: Check out llama.cpp
+        uses: actions/checkout@v4
+        with:
+          repository: ggml-org/llama.cpp
+          ref: ${{ env.LLAMA_CPP_COMMIT }}
+          path: llama
+          persist-credentials: false
+      - name: Apply the patches to the extension
+        shell: pwsh
+        run: |
+          foreach ($name in ($env:EXTENSION_PATCH -split '\s+' | Where-Object { $_ })) {
+            git -C ext apply (Join-Path $env:GITHUB_WORKSPACE $name)
+            if ($LASTEXITCODE -ne 0) { throw "the patch failed: $name" }
+          }
+      - name: Install Ninja
+        shell: pwsh
+        run: choco install ninja --no-progress -y
+      - name: Build llama.cpp (CPU, every x64 variant) and llama_logits
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set VS=%%i
+          call "%VS%\VC\Auxiliary\Build\vcvarsall.bat" x64 || exit /b 1
+          set PATH=C:\Program Files\LLVM\bin;%PATH%
+          cmake -S llama -B build -G "Ninja Multi-Config" -D CMAKE_TOOLCHAIN_FILE=cmake/x64-windows-llvm.cmake ^
+            -DGGML_NATIVE=OFF -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON -DGGML_OPENMP=OFF ^
+            -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF ^
+            -DLLAMA_BUILD_APP=OFF -DLLAMA_BUILD_COMMON=OFF -DLLAMA_OPENSSL=OFF -DLLAMA_BUILD_UI=OFF ^
+            -DLLAMA_USE_PREBUILT_UI=OFF || exit /b 1
+          cmake --build build --config Release || exit /b 1
+          for /f "usebackq tokens=*" %%f in (`dir /s /b build\llama.lib`) do set LLAMA_LIB=%%f
+          for /f "usebackq tokens=*" %%f in (`dir /s /b build\ggml.lib`) do set GGML_LIB=%%f
+          for /f "usebackq tokens=*" %%f in (`dir /s /b build\ggml-base.lib`) do set GGML_BASE_LIB=%%f
+          echo llama %LLAMA_LIB% ggml %GGML_LIB% base %GGML_BASE_LIB%
+          clang-cl /nologo /std:c++17 /O2 /EHsc /MD /I llama\include /I llama\ggml\include ext\tools\llama_logits.cpp ^
+            /Fe:build\bin\Release\llama_logits.exe /link "%LLAMA_LIB%" "%GGML_LIB%" "%GGML_BASE_LIB%" || exit /b 1
+      - name: Collect and smoke-test
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out/llama-reference | Out-Null
+          Copy-Item build/bin/Release/*.dll, build/bin/Release/llama_logits.exe out/llama-reference/
+          Copy-Item llama/LICENSE out/llama-reference/LICENSE-llama.cpp.txt
+          "llama.cpp 1.1.1, ggml-org/llama.cpp@$env:LLAMA_CPP_COMMIT, CPU backends (GGML_CPU_ALL_VARIANTS), MIT. llama_logits from $env:EXTENSION_REPO@$env:EXTENSION_COMMIT tools/llama_logits.cpp with the SessionScribe test patch (MIT)." |
+            Set-Content -Encoding utf8 out/llama-reference/VERSION.txt
+          Get-ChildItem out/llama-reference | Format-Table Name, Length
+          $p = Start-Process out/llama-reference/llama_logits.exe -NoNewWindow -Wait -PassThru -RedirectStandardError usage.txt
+          Get-Content usage.txt
+          if ($p.ExitCode -ne 2 -or -not (Select-String -Quiet -Path usage.txt -Pattern 'usage: llama_logits')) { throw 'llama_logits does not start' }
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-reference
+          path: out/llama-reference
+          retention-days: 30
+
   package:
-    needs: build
+    needs: [build, llama-reference]
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
@@ -65,6 +139,12 @@ jobs:
           name: windows-gufo-${{ github.run_attempt }}
           path: runtime
 
+      - name: Download the llama.cpp reference
+        uses: actions/download-artifact@v4
+        with:
+          name: llama-reference
+          path: runtime/llama-reference
+
       - name: Check that Gemma 4 is compiled in
         working-directory: runtime
         run: |
@@ -83,8 +163,11 @@ jobs:
 
       - name: Add the test tool and build information
         run: |
-          Copy-Item tools/sessionscribe/gufo_test.py, tools/sessionscribe/Test-Gufo.cmd, tools/sessionscribe/README-TEST.txt, tools/sessionscribe/tdr_delay.bat, tools/sessionscribe/tdr_delay.ps1, tools/sessionscribe/gemma12b_check.py, tools/sessionscribe/gemma4_template_goldens.json, tools/sessionscribe/Check-Gemma12B.cmd, tools/sessionscribe/Test-Attention.cmd runtime/
-          if (-not (Test-Path runtime/gemma4_attention_ops_test.exe)) { throw 'the GPU attention test is missing from the bundle' }
+          Copy-Item tools/sessionscribe/gufo_test.py, tools/sessionscribe/Test-Gufo.cmd, tools/sessionscribe/README-TEST.txt, tools/sessionscribe/tdr_delay.bat, tools/sessionscribe/tdr_delay.ps1, tools/sessionscribe/gemma12b_check.py, tools/sessionscribe/gemma4_template_goldens.json, tools/sessionscribe/Check-Gemma12B.cmd, tools/sessionscribe/fidelity_check.py, tools/sessionscribe/Check-Fidelity.cmd, tools/sessionscribe/Test-Attention.cmd runtime/
+          foreach ($f in 'gemma4_attention_ops_test.exe', 'gemma4_target_test.exe', 'gemma4_artifact_test.exe', 'gemma4_gpu_probe.exe',
+                         'gemma4-fixtures/long_conversation.txt', 'llama-reference/llama_logits.exe') {
+            if (-not (Test-Path "runtime/$f")) { throw "$f is missing from the bundle" }
+          }
           New-Item -ItemType Directory -Force runtime/docs | Out-Null
           Copy-Item tools/sessionscribe/docs/WINDOWS-TDR.md runtime/docs/
           @(
@@ -96,6 +179,9 @@ jobs:
             "extension checks accept (hence 'with uncommitted changes' in gufo --version). 'development' is the build mode."
             "Gemma 4 12B: $env:EXTENSION_PATCH on the extension (split decode attention serves 16 query heads per KV head);"
             "the 26B and 31B launch as before. Test-Attention.cmd runs the extension's GPU attention test, 12B shapes included."
+            "Fidelity (since run 4): $env:EXTENSION_PATCH also lets the extension's model tests run from this folder and on Windows"
+            "(the Linux-only device-headroom fault injection is skipped); Check-Fidelity.cmd runs them and compares Gufo with"
+            "llama.cpp 1.1.1 ($env:LLAMA_CPP_COMMIT) on the CPU (llama-reference/, see VERSION.txt there)."
             "tdr_delay.bat/.ps1 and docs/WINDOWS-TDR.md: from akamotaco/gufo_win (MIT)."
             "Built on GitHub's windows-latest runner; not tested on a GPU by the build."
           ) | Set-Content -Encoding utf8 runtime/BUILD-INFO.txt
@@ -137,7 +223,7 @@ jobs:
 
           SHA-256: $env:SHA256
 
-          To test: unzip, then double-click Test-Attention.cmd, Check-Gemma12B.cmd and Test-Gufo.cmd (see README-TEST.txt).
+          To test: unzip, then double-click Test-Attention.cmd, Check-Gemma12B.cmd, Check-Fidelity.cmd and Test-Gufo.cmd (see README-TEST.txt).
           "@
           gh release create $tag "$env:NAME.zip" "$env:NAME.zip.sha256" --repo $env:GITHUB_REPOSITORY `
             --target $env:GITHUB_SHA --title "Gufo $env:GUFO_VERSION + Gemma 4 $env:EXTENSION_VERSION (Windows, run $env:GITHUB_RUN_NUMBER)" `
