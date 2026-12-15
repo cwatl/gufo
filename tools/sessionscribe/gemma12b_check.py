@@ -70,6 +70,10 @@ def free_port(preferred=18491):
 
 
 def gufo_exe():
+    # A Gufo package's own gufo.exe first: the check run from a new build tests that build.
+    for candidate in (HERE / "gufo.exe", HERE.parent / "gufo.exe", HERE / "bin" / "gufo.exe"):
+        if candidate.is_file():
+            return candidate
     root = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "SessionScribe" / "Gufo" / "gufo.json"
     try:
         exe = Path(json.loads(root.read_text(encoding="utf-8"))["exe"])
@@ -77,9 +81,6 @@ def gufo_exe():
             return exe
     except (OSError, ValueError, KeyError):
         pass
-    for candidate in (HERE / "gufo.exe", HERE.parent / "gufo.exe", HERE / "bin" / "gufo.exe"):
-        if candidate.is_file():
-            return candidate
     raise SystemExit("SessionScribe's Gufo wasn't found. Set it up in SessionScribe (Insights › Gufo) first.")
 
 
