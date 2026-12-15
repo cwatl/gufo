@@ -37,5 +37,9 @@ This build carries a patch to the Gemma 4 extension so Gemma 4 12B can run: its 
 launch exactly as before.
 - Test-Attention.cmd: the extension's GPU attention test, every kernel shape (26B, 31B and 12B)
   against an FP64 calculation. Synthetic numbers; a minute or two. Send back attention-test-*.txt.
-- Check-Gemma12B.cmd: loads a Gemma 4 12B GGUF found in LM Studio's models folder (or beside it),
-  reads a ~10,000-token synthetic prompt and writes replies. Send back gemma12b-check-*.txt.
+- Check-Gemma12B.cmd: for every Gemma 4 12B GGUF in LM Studio's models folder (or beside it):
+  compares its chat template with the one Gufo uses (the extension's 23 golden conversations,
+  gemma4_template_goldens.json), then reads a ~10,000-token synthetic prompt and writes replies,
+  without and with the 12B MTP drafter (downloaded from unsloth/gemma-4-12b-it-GGUF into
+  %LOCALAPPDATA%\GufoTest if none is on the computer). A few minutes per model file.
+  Send back gemma12b-check-*.txt, and any gemma12b-template-diff-*.txt.
