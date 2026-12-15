@@ -169,7 +169,7 @@ jobs:
       - name: Add the test tool and build information
         run: |
           Copy-Item tools/sessionscribe/gufo_test.py, tools/sessionscribe/Test-Gufo.cmd, tools/sessionscribe/README-TEST.txt, tools/sessionscribe/tdr_delay.bat, tools/sessionscribe/tdr_delay.ps1, tools/sessionscribe/gemma12b_check.py, tools/sessionscribe/gemma4_template_goldens.json, tools/sessionscribe/Check-Gemma12B.cmd, tools/sessionscribe/fidelity_check.py, tools/sessionscribe/Check-Fidelity.cmd, tools/sessionscribe/Test-Attention.cmd runtime/
-          foreach ($f in 'gemma4_attention_ops_test.exe', 'gemma4_target_test.exe', 'gemma4_artifact_test.exe', 'gemma4_gpu_probe.exe',
+          foreach ($f in 'gemma4_attention_ops_test.exe', 'gemma4_target_test.exe', 'gemma4_artifact_test.exe', 'gemma4_gpu_probe.exe', 'gemma4_reference_probe.exe',
                          'gemma4-fixtures/long_conversation.txt', 'llama-reference/llama_logits.exe') {
             if (-not (Test-Path "runtime/$f")) { throw "$f is missing from the bundle" }
           }

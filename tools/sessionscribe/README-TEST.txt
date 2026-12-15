@@ -56,3 +56,7 @@ Numerical fidelity (since run 4)
      SessionScribe's fictional sample transcripts plus a 256-token reply. Compares full-vocabulary
      logits through Gufo's prompt-reading path and its 16-row path.
   Options: --lengths 2000,8000 (shorter run), --only q4_0, --skip A,B.
+  Since run 6: prompts go to Gufo through a file (the 16K and 30K lengths failed before on Windows'
+  command-line limit); at prompts up to 3,000 tokens the extension's exact scalar CPU reference (FP32)
+  runs on the same tokens as a third arm (slow: --scalar-max 0 skips it); stage B also runs a 26B-A4B
+  control and reruns a failing model test with HIP kernels serialized.

@@ -587,7 +587,7 @@ jobs:
           if ('${{ inputs.extension-patch }}' -ne '') {
             # The extension's verification programs, shipped in the bundle (SessionScribe test builds).
             $targets += 'gemma4_attention_ops_test', 'gemma4_projection_ops_test', 'gemma4_kernel_ops_test',
-              'gemma4_target_test', 'gemma4_artifact_test', 'gemma4_gpu_probe'
+              'gemma4_target_test', 'gemma4_artifact_test', 'gemma4_gpu_probe', 'gemma4_reference_probe'
           }
           cmake --build --preset windows-release --parallel $env:NUMBER_OF_PROCESSORS --target @targets
           if ($LASTEXITCODE -ne 0) { throw 'build failed' }
@@ -699,7 +699,7 @@ jobs:
           $tests = @('gpu_queues_test', 'bandwidth_test', 'allocation_benchmark_test')
           if ('${{ inputs.extension-patch }}' -ne '') {
             $tests += 'gemma4_attention_ops_test', 'gemma4_projection_ops_test', 'gemma4_kernel_ops_test',
-              'gemma4_target_test', 'gemma4_artifact_test', 'gemma4_gpu_probe'
+              'gemma4_target_test', 'gemma4_artifact_test', 'gemma4_gpu_probe', 'gemma4_reference_probe'
             Copy-Item external-extension/tests/fixtures "$dist/gemma4-fixtures" -Recurse
           }
           if (Test-Path "$dist/npu") {

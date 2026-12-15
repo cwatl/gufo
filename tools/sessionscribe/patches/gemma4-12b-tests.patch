@@ -134,6 +134,88 @@ index 1c15520..1091e10 100644
    return result;
  }
 +#endif  // _WIN32
+diff --git a/tests/gpu_probe.cpp b/tests/gpu_probe.cpp
+index f912fa4..6c76738 100644
+--- a/tests/gpu_probe.cpp
++++ b/tests/gpu_probe.cpp
+@@ -17,6 +17,7 @@
+ #include <gufo/ext/experimental/hip_utils.hpp>
+ #include <gufo/ext/sampling.hpp>
+ #include <iostream>
++#include <iterator>
+ #include <map>
+ #include <sstream>
+ #include <string>
+@@ -58,6 +59,12 @@ int main(int argc, char** argv) {
+       stride = std::stoul(value());
+     else if (arg == "--chat")
+       chat = value();
++    else if (arg == "--chat-file") {
++      // A long prompt from a UTF-8 file: Windows limits a command line to
++      // 32,767 characters.
++      std::ifstream in(value(), std::ios::binary);
++      chat.assign(std::istreambuf_iterator<char>(in), {});
++    }
+     else if (arg == "--generate")
+       generate = std::stoul(value());
+     else if (arg == "--temperature")
+diff --git a/tests/reference_probe.cpp b/tests/reference_probe.cpp
+index 4114005..8ccb887 100644
+--- a/tests/reference_probe.cpp
++++ b/tests/reference_probe.cpp
+@@ -12,6 +12,7 @@
+ #include <fstream>
+ #include <gufo/ext/gguf_reader.hpp>
+ #include <iostream>
++#include <iterator>
+ #include <string>
+ 
+ #include "chat_template.hpp"
+@@ -29,6 +30,8 @@ int main(int argc, char** argv) {
+   bool half_kv = false;
+   bool q8 = false;
+   std::size_t chunk = 0;
++  std::size_t first = 0;
++  std::size_t stride = 1;
+   for (int i = 1; i < argc; ++i) {
+     const std::string arg = argv[i];
+     const auto value = [&]() -> std::string {
+@@ -42,6 +45,13 @@ int main(int argc, char** argv) {
+       text = value();
+     else if (arg == "--chat")
+       chat = value();
++    else if (arg == "--chat-file") {
++      std::ifstream in(value(), std::ios::binary);
++      chat.assign(std::istreambuf_iterator<char>(in), {});
++    } else if (arg == "--first")
++      first = std::stoul(value());
++    else if (arg == "--stride")
++      stride = std::stoul(value());
+     else if (arg == "--tokens-in")
+       tokens_in = value();
+     else if (arg == "--tokens-out")
+@@ -136,10 +146,17 @@ int main(int argc, char** argv) {
+       std::vector<float> logits;
+       reference.Forward(std::span(tokens).subspan(begin, count), &logits,
+                         nullptr, images);
+-      file.logits.insert(file.logits.end(), logits.begin(), logits.end());
+-    }
+-    for (std::size_t p = 0; p < tokens.size(); ++p) {
+-      file.positions.push_back(static_cast<std::uint32_t>(p));
++      // Only the rows asked for (--first/--stride): a long prompt's full
++      // logits run to gigabytes.
++      for (std::size_t r = 0; r < count; ++r) {
++        const std::size_t p = begin + r;
++        if (p >= first && (p - first) % stride == 0) {
++          file.positions.push_back(static_cast<std::uint32_t>(p));
++          file.logits.insert(file.logits.end(),
++                             logits.begin() + r * file.vocab,
++                             logits.begin() + (r + 1) * file.vocab);
++        }
++      }
+     }
+     const double seconds =
+         std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
 diff --git a/tests/target_test.cpp b/tests/target_test.cpp
 index 663a240..96fd728 100644
 --- a/tests/target_test.cpp

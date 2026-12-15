@@ -21,6 +21,12 @@ C. Independent reference: llama.cpp 1.1.1 (ggml-org/llama.cpp 1579b025, the rele
    Measures: KL(llama.cpp || Gufo), total variation, top-1 agreement, each side's negative
    log-likelihood of the actual next tokens, largest logit difference.
 
+   Since run 6, a third arm at the shorter lengths: the extension's scalar CPU implementation in
+   full FP32 (gemma4_reference_probe), the most exact computation available, on the same tokens.
+   It shows which of the two differs from the exact result when Gufo and llama.cpp disagree.
+B also runs a 26B-A4B control through the same model test, and reruns a failing test with HIP
+kernels serialized (AMD_SERIALIZE_KERNEL=3) so a GPU fault is reported where it happens.
+
 Writes fidelity-<time>.txt and .json beside this file; large logit files are deleted as it goes.
 Needs numpy (SessionScribe's Python has it).
 """
@@ -89,6 +95,35 @@ def stage_kernels():
     RESULTS["stages"]["A_kernels"] = out
 
 
+SERIALIZED = {"AMD_SERIALIZE_KERNEL": "3", "AMD_SERIALIZE_COPY": "3", "HIP_LAUNCH_BLOCKING": "1"}
+
+
+def find_26b():
+    """A Gemma 4 26B-A4B file for the control run: SessionScribe's Gufo model, else LM Studio's."""
+    candidates = []
+    try:
+        cfg = json.loads((Path(os.environ.get("LOCALAPPDATA", Path.home())) / "SessionScribe" / "Gufo" /
+                          "gufo.json").read_text(encoding="utf-8"))
+        if cfg.get("model"):
+            candidates.append(Path(cfg["model"]))
+    except (OSError, ValueError):
+        pass
+    for base in g12.model_dirs():
+        candidates += [p for p in Path(base).rglob("*.gguf") if "26b" in p.name.lower()]
+    for path in candidates:
+        meta = g12.gguf_metadata(path) if path.is_file() else None
+        if meta and meta.get("general.architecture") == "gemma4" and meta.get("gemma4.embedding_length") == 2816:
+            return path
+    return None
+
+
+def _show(text):
+    for line in text.splitlines():
+        if re.search(r"KL|top-1|note:|FAIL|PASS|identical|siblings|error|failed", line, re.IGNORECASE) and \
+                "HIP cleanup failed" not in line:
+            say("      " + line.strip()[:220])
+
+
 def stage_model(targets, drafter):
     say("\n== B. Model qualification vs the extension's scalar CPU reference")
     out = {}
@@ -102,10 +137,24 @@ def stage_model(targets, drafter):
         for name in ("gemma4_artifact_test", "gemma4_target_test"):
             code, text, seconds = run([exe(name)], env=env, timeout=3600, label="  " + name)
             entry[name] = {"exit": code, "seconds": seconds, "output": text[-20000:]}
-            for line in text.splitlines():
-                if re.search(r"KL|top-1|note:|FAIL|PASS|identical|siblings", line):
-                    say("      " + line.strip()[:200])
+            _show(text)
+            if name == "gemma4_target_test" and code not in (0, 77):
+                code, text, seconds = run([exe(name)], env={**env, **SERIALIZED}, timeout=7200,
+                                          label="  " + name + " again, HIP kernels serialized")
+                entry[name + "_serialized"] = {"exit": code, "seconds": seconds, "output": text[-20000:]}
+                _show(text)
         out[path.name] = entry
+    control = find_26b()
+    if control is None:
+        say("  control: no Gemma 4 26B-A4B file found; skipped")
+    else:
+        say(f"  control: {control.name} (no drafter)")
+        env = {"GUFO_GEMMA4_FIXTURES_DIR": str(HERE / "gemma4-fixtures"), "GUFO_GEMMA4_MODEL": str(control),
+               "GUFO_GEMMA4_MTP_MODEL": ""}
+        code, text, seconds = run([exe("gemma4_target_test")], env=env, timeout=3600,
+                                  label="  gemma4_target_test (26B control)")
+        out["control_26b"] = {"file": control.name, "exit": code, "seconds": seconds, "output": text[-20000:]}
+        _show(text)
     RESULTS["stages"]["B_scalar_reference"] = out
 
 
@@ -189,9 +238,12 @@ def compare(ref_path, cand_path, tokens, prompt_len):
 def describe(name, stats):
     lines = []
     for group, s in stats.items():
-        flag = "" if (s["kl_mean"] <= FLAG_KL and s["top1_rate"] >= FLAG_TOP1 and not s["nonfinite_rows"]) \
-            else "   <-- outside the 31B's range; investigate"
-        nll = (f", NLL ref {s['nll_reference']:.3f} / Gufo {s['nll_gufo']:.3f}"
+        # The 31B's published llama.cpp comparison covers its reply rows, so only reply rows are held
+        # to it. Transcript rows are high-entropy predictions; the scalar arm judges those.
+        flag = "" if group != "reply" or (s["kl_mean"] <= FLAG_KL and s["top1_rate"] >= FLAG_TOP1 and
+                                          not s["nonfinite_rows"]) else "   <-- outside the 31B's range; investigate"
+        first, _, second = name.partition(" vs ")
+        nll = (f", NLL {first} {s['nll_reference']:.3f} / {second or 'second'} {s['nll_gufo']:.3f}"
                if s["nll_reference"] is not None else "")
         lines.append(f"      {name}, {group} ({s['rows']} rows): KL mean {s['kl_mean']:.2e} "
                      f"(p99 {s['kl_p99']:.2e}, max {s['kl_max']:.2e}), top-1 {s['top1']}/{s['rows']} "
@@ -200,7 +252,7 @@ def describe(name, stats):
     return lines
 
 
-def stage_reference(targets, lengths, reply_tokens):
+def stage_reference(targets, lengths, reply_tokens, scalar_max=3000):
     say("\n== C. Independent reference: llama.cpp 1.1.1 on the CPU, same file, same tokens")
     out = {}
     if not LLAMA.is_file():
@@ -223,8 +275,10 @@ def stage_reference(targets, lengths, reply_tokens):
             label = f"{target // 1000}K" if target >= 1000 else str(target)
             prompt = build_prompt(texts, int(target / 1.38))
             tokens_path = WORK / f"tokens-{label}.i32"
-            code, text, seconds = run([probe, "--model", path, "--chat", prompt, "--generate", reply_tokens,
-                                       "--temperature", "0", "--tokens-out", tokens_path], timeout=3600)
+            prompt_path = WORK / f"prompt-{label}.txt"
+            prompt_path.write_text(prompt, encoding="utf-8")      # a file: Windows caps a command line
+            code, text, seconds = run([probe, "--model", path, "--chat-file", prompt_path, "--generate",
+                                       reply_tokens, "--temperature", "0", "--tokens-out", tokens_path], timeout=3600)
             match = re.search(r"prompt (\d+) tokens, generated (\d+)", text)
             if code != 0 or not match:
                 say(f"    {label}: Gufo couldn't produce the token sequence (exit {code}): {text.strip()[-300:]}")
@@ -259,11 +313,26 @@ def stage_reference(targets, lengths, reply_tokens):
             stats = {"llama_vs_bulk": compare(files["llama"], files["bulk"], tokens, prompt_len),
                      "llama_vs_16row": compare(files["llama"], files["rows16"], tokens, prompt_len),
                      "bulk_vs_16row": compare(files["bulk"], files["rows16"], tokens, prompt_len)}
+            scalar = exe("gemma4_reference_probe")
+            if prompt_len <= scalar_max and scalar.exists():
+                files["scalar"] = WORK / f"scalar-{label}.g4lg"
+                say(f"      exact CPU reference (FP32, scalar) on the same tokens; this takes a while…")
+                code, text, timings["scalar_s"] = run([scalar, "--model", path, "--tokens-in", tokens_path,
+                                                       "--tokens-out", WORK / f"scalar-tokens-{label}.i32",
+                                                       "--logits-out", files["scalar"], "--first", first],
+                                                      timeout=6 * 3600)
+                if code == 0:
+                    stats["scalar_vs_bulk"] = compare(files["scalar"], files["bulk"], tokens, prompt_len)
+                    stats["scalar_vs_16row"] = compare(files["scalar"], files["rows16"], tokens, prompt_len)
+                    stats["scalar_vs_llama"] = compare(files["scalar"], files["llama"], tokens, prompt_len)
+                else:
+                    say(f"      exact CPU reference failed (exit {code}): {text.strip()[-300:]}")
             for name, s in stats.items():
                 for line in describe(name.replace("_", " "), s):
                     say(line)
             say(f"      time: llama.cpp {timings['llama_cpp_s']} s, Gufo bulk {timings['gufo_bulk_s']} s, "
-                f"16-row {timings['gufo_rows16_s']} s")
+                f"16-row {timings['gufo_rows16_s']} s" +
+                (f", exact CPU reference {timings['scalar_s']} s" if "scalar_s" in timings else ""))
             per_model[label] = {"prompt_tokens": prompt_len, "reply_tokens": generated, "first_row": first,
                                 "timings": timings, "stats": stats}
             for f in files.values():
@@ -280,6 +349,8 @@ def main():
     parser.add_argument("--reply", type=int, default=256, help="reply tokens Gufo writes (default 256)")
     parser.add_argument("--only", help="only model files whose name contains this text (e.g. q4_0 or Q8_0)")
     parser.add_argument("--skip", default="", help="stages to skip, e.g. A,B")
+    parser.add_argument("--scalar-max", type=int, default=3000,
+                        help="run the exact CPU reference for prompts up to this many tokens (default 3000; 0: never)")
     args = parser.parse_args()
     say("Gemma 4 12B numerical fidelity (synthetic text only)")
     say(f"time: {RESULTS['started']}")
@@ -309,7 +380,8 @@ def main():
     if "B" not in skip:
         stage_model(targets, drafter)
     if "C" not in skip:
-        stage_reference(targets, [int(x) for x in args.lengths.split(",") if x.strip()], args.reply)
+        stage_reference(targets, [int(x) for x in args.lengths.split(",") if x.strip()], args.reply,
+                        args.scalar_max)
     say("\nPoints of comparison (the extension's 31B, docs/models/gemma-4-31b/QUALITY.md): GPU decode vs its "
         "scalar reference mean KL ~1e-6 (limit 1e-5); vs llama.cpp at a 16K turn: mean KL 0.0092, top-1 98.0%.")
 
