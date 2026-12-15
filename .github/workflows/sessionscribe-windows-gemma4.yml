@@ -77,9 +77,14 @@ jobs:
             git -C ext apply (Join-Path $env:GITHUB_WORKSPACE $name)
             if ($LASTEXITCODE -ne 0) { throw "the patch failed: $name" }
           }
-      - name: Install Ninja
+      - name: Install Ninja and LLVM 22
+        # The runner's Visual Studio STL requires Clang 22 or newer; llama.cpp's release workflow
+        # installs this LLVM for its own Windows CPU build.
         shell: pwsh
-        run: choco install ninja --no-progress -y
+        run: |
+          choco install ninja --no-progress -y
+          choco install llvm --version=22.1.8 --no-progress -y --allow-downgrade
+          & "C:\Program Files\LLVM\bin\clang.exe" --version
       - name: Build llama.cpp (CPU, every x64 variant) and llama_logits
         shell: cmd
         run: |
