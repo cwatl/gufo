@@ -14,6 +14,10 @@ name: Windows package (Gufo + Gemma 4)
 # Gemma 4 12B runs (its global layers put 16 query heads on one KV head; the split decode attention
 # expected 8). The 26B and 31B launch exactly as before. The package adds the extension's GPU
 # attention test (gemma4_attention_ops_test.exe) and the 12B check (Check-Gemma12B.cmd).
+# Since run 7: tools/sessionscribe/patches/gemma4-windows-admission.patch, so the extension admits
+# sessions against Gufo's own Windows iGPU memory reading (QueryAdmissionMemory, as Gufo's Qwen
+# runners do) instead of hipMemGetInfo alone, which can read 0 once the weights load when Variable
+# Graphics Memory is small (a 64 GB Strix Halo at 32 GB refused the 26B Q8_0 at any context).
 # Output: a release in this repository with the ZIP and its SHA-256, plus the same as an artifact.
 
 on:
@@ -29,7 +33,7 @@ env:
   GUFO_COMMIT: 06aea4c2a05a199eb053e10a14ec6ee4b858673f
   EXTENSION_REPO: franzmoca/gemma4-gufo-extension
   EXTENSION_VERSION: 0.3.0+12b
-  EXTENSION_PATCH: tools/sessionscribe/patches/gemma4-12b-split-attention.patch tools/sessionscribe/patches/gemma4-12b-tests.patch
+  EXTENSION_PATCH: tools/sessionscribe/patches/gemma4-12b-split-attention.patch tools/sessionscribe/patches/gemma4-12b-tests.patch tools/sessionscribe/patches/gemma4-windows-admission.patch
   LLAMA_CPP_COMMIT: 1579b02545274244eb159d204218d8dfab37baf0
   EXTENSION_COMMIT: 5a6a986e480a8bc79c46a46a7f641b2c66d7fc4f
 
@@ -41,7 +45,7 @@ jobs:
     with:
       extension-repo: franzmoca/gemma4-gufo-extension
       extension-ref: 5a6a986e480a8bc79c46a46a7f641b2c66d7fc4f
-      extension-patch: tools/sessionscribe/patches/gemma4-12b-split-attention.patch tools/sessionscribe/patches/gemma4-12b-tests.patch
+      extension-patch: tools/sessionscribe/patches/gemma4-12b-split-attention.patch tools/sessionscribe/patches/gemma4-12b-tests.patch tools/sessionscribe/patches/gemma4-windows-admission.patch
       part: all
 
   llama-reference:
@@ -187,6 +191,8 @@ jobs:
             "Fidelity (since run 4): $env:EXTENSION_PATCH also lets the extension's model tests run from this folder and on Windows"
             "(the Linux-only device-headroom fault injection is skipped); Check-Fidelity.cmd runs them and compares Gufo with"
             "llama.cpp 1.1.1 ($env:LLAMA_CPP_COMMIT) on the CPU (llama-reference/, see VERSION.txt there)."
+            "Windows memory (since run 7): the extension admits sessions against Gufo's own iGPU memory reading (OS budget"
+            "and host RAM), as Gufo's Qwen runners do, not hipMemGetInfo alone, which can read 0 after the weights load."
             "tdr_delay.bat/.ps1 and docs/WINDOWS-TDR.md: from akamotaco/gufo_win (MIT)."
             "Built on GitHub's windows-latest runner; not tested on a GPU by the build."
           ) | Set-Content -Encoding utf8 runtime/BUILD-INFO.txt
