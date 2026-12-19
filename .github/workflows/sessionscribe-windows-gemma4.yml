@@ -18,6 +18,8 @@ name: Windows package (Gufo + Gemma 4)
 # sessions against Gufo's own Windows iGPU memory reading (QueryAdmissionMemory, as Gufo's Qwen
 # runners do) instead of hipMemGetInfo alone, which can read 0 once the weights load when Variable
 # Graphics Memory is small (a 64 GB Strix Halo at 32 GB refused the 26B Q8_0 at any context).
+# Since run 8 the same reading also caps its RAM-cache snapshots (r7 still capped them by
+# hipMemGetInfo, so the 2 GiB cache SessionScribe asks for was refused with 0 MiB left).
 # Output: a release in this repository with the ZIP and its SHA-256, plus the same as an artifact.
 
 on:
@@ -192,7 +194,8 @@ jobs:
             "(the Linux-only device-headroom fault injection is skipped); Check-Fidelity.cmd runs them and compares Gufo with"
             "llama.cpp 1.1.1 ($env:LLAMA_CPP_COMMIT) on the CPU (llama-reference/, see VERSION.txt there)."
             "Windows memory (since run 7): the extension admits sessions against Gufo's own iGPU memory reading (OS budget"
-            "and host RAM), as Gufo's Qwen runners do, not hipMemGetInfo alone, which can read 0 after the weights load."
+            "and host RAM), as Gufo's Qwen runners do, not hipMemGetInfo alone, which can read 0 after the weights load;"
+            "since run 8 its RAM-cache snapshots are capped by the same reading."
             "tdr_delay.bat/.ps1 and docs/WINDOWS-TDR.md: from akamotaco/gufo_win (MIT)."
             "Built on GitHub's windows-latest runner; not tested on a GPU by the build."
           ) | Set-Content -Encoding utf8 runtime/BUILD-INFO.txt

@@ -1,5 +1,5 @@
 diff --git a/runner.cpp b/runner.cpp
-index 0605e37..6df37e3 100644
+index 0605e37..37bd00b 100644
 --- a/runner.cpp
 +++ b/runner.cpp
 @@ -9,6 +9,7 @@
@@ -10,7 +10,7 @@ index 0605e37..6df37e3 100644
  #include <gufo/ext/experimental/state_memory.hpp>
  #include <gufo/ext/gguf_identity.hpp>
  #include <gufo/ext/host.hpp>
-@@ -290,19 +291,23 @@ public:
+@@ -290,19 +291,24 @@ public:
    }
  
    [[nodiscard]] ext::TextRunnerResourceClaim ResourceClaim() const override {
@@ -27,17 +27,16 @@ index 0605e37..6df37e3 100644
 -    }
      // Snapshots are device allocations carved from host RAM on the APU: cap
 -    // both limits by the host and by the device heap.
-+    // both limits by the host and by the device heap (HIP's own figure).
++    // both limits by the host and by the same device reading. HIP's figure
++    // alone can be 0 after the weights load on Windows, which left no RAM
++    // cache at all; the admission figure is HIP's everywhere else.
      std::size_t snapshot_capacity = ext::HostSnapshotBudgetBytes();
      std::size_t snapshot_ceiling = ext::HostSnapshotCeilingBytes();
 -    if (capacity.has_value()) {
--      snapshot_capacity = std::min(snapshot_capacity, *capacity);
--      snapshot_ceiling = std::min(snapshot_ceiling, *capacity);
 +    if (const auto memory = gufo::hip::QueryAdmissionMemory()) {
 +      capacity = static_cast<std::size_t>(memory->free_bytes);
-+      const auto hip_free = static_cast<std::size_t>(memory->hip_free_bytes);
-+      snapshot_capacity = std::min(snapshot_capacity, hip_free);
-+      snapshot_ceiling = std::min(snapshot_ceiling, hip_free);
+       snapshot_capacity = std::min(snapshot_capacity, *capacity);
+       snapshot_ceiling = std::min(snapshot_ceiling, *capacity);
 +      gufo::hip::LogStateCapacity(*memory, *capacity,
 +                                  model_->SessionBytes(max_context_), 0);
      }
